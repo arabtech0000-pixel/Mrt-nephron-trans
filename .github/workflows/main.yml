@@ -1,0 +1,203 @@
+name: Build app (PWA + Android APK)
+
+# One workflow does everything. Run it from the Actions tab -> "Build app" -> "Run workflow"
+# (it also runs by itself when you upload or change files).
+#   - Android APK  -> artifact "MRT-Transport-APK"   (works on its own, no website needed)
+#   - Installable web app (PWA) -> published on GitHub Pages (needs Pages switched on once)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: app-build
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that every required file is in the repository
+        run: |
+          missing=0
+          for f in index.html app.js config.js firebase.js logo.jpg \
+            noah-1.jpg noah-2.jpg noah-3.jpg si-1.jpg si-2.jpg si-3.jpg si-4.jpg si-5.jpg si-6.jpg \
+            out-1.jpg out-2.jpg out-3.jpg out-4.jpg bmw-1.jpg legacy-1.jpg suv-1.jpg suv-2.jpg; do
+            if [ ! -f "$f" ]; then echo "MISSING FILE: $f"; missing=1; fi
+          done
+          if [ "$missing" = "1" ]; then echo "Upload the missing file(s) listed above to the top level of the repository."; exit 1; fi
+          echo "All required files found."
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the app (bundles Firebase into one file)
+        run: |
+          npm init -y > /dev/null
+          npm install --no-save esbuild firebase@10.14.1
+          cat > build.mjs <<'JS'
+          import { build } from "esbuild";
+          import fs from "fs";
+          fs.mkdirSync("dist", { recursive: true });
+          await build({
+            entryPoints: ["app.js"], bundle: true, minify: true, format: "esm", target: ["es2020"], outfile: "dist/app.js",
+            plugins: [{ name: "firebase-npm", setup(b) {
+              b.onResolve({ filter: /^https:\/\/www\.gstatic\.com\/firebasejs\// }, async (a) => {
+                const n = a.path.match(/firebase-(\w+)\.js$/)[1];
+                return await b.resolve("firebase/" + n, { resolveDir: process.cwd(), kind: a.kind });
+              });
+            } }]
+          });
+          for (const f of fs.readdirSync(".")) if (/\.(html|jpg|png|webp)$/.test(f)) fs.copyFileSync(f, "dist/" + f);
+          JS
+          node build.mjs
+          ls -la dist
+
+      - name: Add the installable-app (PWA) files
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          from PIL import Image
+          im = Image.open('logo.jpg').convert('RGB')
+          im.resize((192, 192)).save('dist/icon-192.png')
+          im.resize((512, 512)).save('dist/icon-512.png')
+          PY
+          cat > dist/manifest.webmanifest <<'JSON'
+          {
+            "name": "MRT and Nephrons Transport Services",
+            "short_name": "MRT Transport",
+            "description": "Book rides, airport pickups, deliveries and trips.",
+            "start_url": "./",
+            "scope": "./",
+            "display": "standalone",
+            "orientation": "portrait",
+            "background_color": "#0A0B10",
+            "theme_color": "#0A0B10",
+            "icons": [
+              { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+              { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+            ]
+          }
+          JSON
+          FILES=$(cd dist && ls | grep -v '^sw.js$' | sed 's/.*/"&"/' | paste -sd, -)
+          cat > dist/sw.js <<JS
+          const CACHE = "mrt-" + "$GITHUB_SHA".slice(0, 8);
+          const FILES = ["./", $FILES];
+          self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())) });
+          self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())) });
+          self.addEventListener("fetch", e => {
+            const u = new URL(e.request.url);
+            if (e.request.method !== "GET" || u.origin !== location.origin) return;
+            e.respondWith(caches.match(e.request).then(hit => {
+              const net = fetch(e.request).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r }).catch(() => hit);
+              return hit || net;
+            }));
+          });
+          JS
+          touch dist/.nojekyll
+          ls -la dist
+
+      - name: Downloadable copy of the web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-web
+          path: dist
+
+      - name: Package for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy-pages:
+    needs: web
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  apk:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-web
+          path: web
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android SDK pieces
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Create the Android project (the app is bundled inside, no website needed)
+        run: |
+          mkdir app && cd app
+          npm init -y > /dev/null
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          cp -r ../web www
+          cat > capacitor.config.json <<JSON
+          {
+            "appId": "com.mrtnephrons.transport",
+            "appName": "MRT Transport",
+            "webDir": "www"
+          }
+          JSON
+          npx cap add android
+          npx cap sync android
+          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <application#' android/app/src/main/AndroidManifest.xml
+
+      - name: App icon from your logo
+        working-directory: app
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          from PIL import Image
+          im = Image.open('../logo.jpg').convert('RGB')
+          base = 'android/app/src/main/res'
+          for d, s, f in [('mdpi', 48, 108), ('hdpi', 72, 162), ('xhdpi', 96, 216), ('xxhdpi', 144, 324), ('xxxhdpi', 192, 432)]:
+              p = base + '/mipmap-' + d
+              for n in ['ic_launcher.png', 'ic_launcher_round.png']:
+                  im.resize((s, s)).save(p + '/' + n)
+              im.resize((f, f)).save(p + '/ic_launcher_foreground.png')
+          PY
+          sed -i 's/#FFFFFF/#000000/I' android/app/src/main/res/values/ic_launcher_background.xml || true
+
+      - name: Build the APK
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Collect the APK
+        run: cp app/android/app/build/outputs/apk/debug/app-debug.apk MRT-Transport.apk
+
+      - name: Upload the APK as a downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MRT-Transport-APK
+          path: MRT-Transport.apk
+          
