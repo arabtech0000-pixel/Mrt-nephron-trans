@@ -163,12 +163,54 @@ jobs:
           {
             "appId": "com.mrtnephrons.transport",
             "appName": "MRT Transport",
-            "webDir": "www"
+            "webDir": "www",
+            "backgroundColor": "#0A0B10"
           }
           JSON
           npx cap add android
           npx cap sync android
           sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <application#' android/app/src/main/AndroidManifest.xml
+
+      - name: Make the app fit the phone screen (stay clear of the status bar and the navigation bar)
+        working-directory: app
+        run: |
+          F=$(find android/app/src/main/java -name MainActivity.java)
+          cat > "$F" <<'JAVA'
+          package com.mrtnephrons.transport;
+
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.View;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+              View root = findViewById(android.R.id.content);
+              root.setBackgroundColor(Color.parseColor("#0A0B10"));
+              if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().setBackgroundColor(Color.parseColor("#0A0B10"));
+              }
+              WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+              c.setAppearanceLightStatusBars(false);
+              c.setAppearanceLightNavigationBars(false);
+              ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+                Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                return WindowInsetsCompat.CONSUMED;
+              });
+            }
+          }
+          JAVA
+          cat "$F" | head -5
 
       - name: App icon from your logo
         working-directory: app
@@ -200,4 +242,3 @@ jobs:
         with:
           name: MRT-Transport-APK
           path: MRT-Transport.apk
-          
