@@ -18,3 +18,7 @@ export const SUSPEND_MS = 6 * 3600000; // suspension length (6 hours)
 export const REQ_TTL = 30000;       // a rider has this long (ms) to respond to a request
 export const RADIUS_KM = 15;        // riders only see requests within this distance when both locations are known
 export const SEARCH_EXPIRE_MS = 5 * 60000; // unanswered requests expire after this long
+
+// Google Maps. Leave MAPS_KEY empty here: the build fills it in from the GitHub secret GOOGLE_MAPS_API_KEY.
+export const MAPS_KEY = "";
+export const COUNTRY = "ug";        // places are searched in this country (2-letter code)
